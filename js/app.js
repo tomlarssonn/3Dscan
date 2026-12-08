@@ -1,7 +1,7 @@
 /* Scan — capture app for photogrammetry on a ChArUco scale mat. */
 (function () {
   'use strict';
-  const VERSION = '0.1.0';
+  const VERSION = '0.1.1';
   const $ = s => document.querySelector(s);
   const root = document.documentElement;
 
@@ -127,7 +127,7 @@
       expBtn.onclick = () => exportScan(s, expBtn);
       row.querySelector('[data-a=del]').onclick = () => deleteScan(s);
       el.append(row);
-      if (n) Store.photos(s.id).then(ps => { const p = ps.sort((a, b) => a.idx - b.idx)[0]; if (p) { const u = URL.createObjectURL(p.blob); thumbs.push(u); row.querySelector('.thumb').style.backgroundImage = `url(${u})`; } });
+      if (n) Store.photos(s.id).then(ps => { const p = ps.sort((a, b) => a.idx - b.idx)[0]; if (p) { const u = URL.createObjectURL(p.data ? new Blob([p.data], { type: 'image/jpeg' }) : p.blob); thumbs.push(u); row.querySelector('.thumb').style.backgroundImage = `url(${u})`; } });
     }
     const est = await Store.estimate();
     $('#storeInfo').textContent = est && est.usage != null ? `${fmtMB(est.usage)} used on this phone` : '';
@@ -147,7 +147,19 @@
     btn.style.width = w + 'px'; btn.disabled = true; label.textContent = 'Preparing…';
     try {
       const ps = (await Store.photos(s.id)).sort((a, b) => a.idx - b.idx);
-      const files = ps.map(p => ({ name: p.name, blob: p.blob, crc: p.crc, size: p.size }));
+      // Read every photo into memory and check it. Safari can silently drop stored Blobs when they are
+      // packed into a new file and shared, which produced zips without photos.
+      const files = [], bad = [];
+      for (let i = 0; i < ps.length; i++) {
+        const p = ps[i];
+        if (i % 4 === 0) { label.textContent = `Reading ${i + 1}/${ps.length}…`; await new Promise(r => setTimeout(r, 0)); }
+        let u8 = null;
+        try { u8 = p.data ? new Uint8Array(p.data) : new Uint8Array(await p.blob.arrayBuffer()); } catch (e) { u8 = null; }
+        if (!u8 || u8.length !== p.size || Zip.crc32(u8) !== p.crc) { bad.push(p.name); continue; }
+        files.push({ name: p.name, blob: u8, crc: p.crc, size: p.size });
+      }
+      if (!files.length) throw new Error('none of the photos could be read back from the phone storage. Please take this scan again (version 0.1.1 stores photos differently)');
+      if (bad.length) toast(`${bad.length} photo${bad.length > 1 ? 's' : ''} could not be read and ${bad.length > 1 ? 'were' : 'was'} left out`, { err: true, ms: 5000 });
       const info = { app: 'Scan', version: VERSION, name: s.name, created: new Date(s.created).toISOString(),
         mat: s.mat, image: { width: s.w, height: s.h },
         photos: ps.map(p => ({ name: p.name, el: p.pose ? +p.pose.el.toFixed(1) : null, az: p.pose ? +p.pose.az.toFixed(1) : null, dist: p.pose ? Math.round(p.pose.dist) : null })) };
@@ -155,9 +167,13 @@
       files.push({ name: 'scan.json', blob: new Blob([j]), crc: Zip.crc32(j), size: j.length });
       const d = new Date(s.created), pad = v => String(v).padStart(2, '0');
       const fname = `scan ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}.zip`;
-      const file = new File([Zip.build(files, d)], fname, { type: 'application/zip' });
+      label.textContent = 'Packing…'; await new Promise(r => setTimeout(r, 0));
+      const zipBlob = Zip.build(files, d);
+      const expect = files.reduce((a, f) => a + f.size, 0);
+      if (zipBlob.size < expect) throw new Error('the zip came out too small');
+      const file = new File([zipBlob], fname, { type: 'application/zip' });
       prepared.set(s.id, file);
-      toast('Zip ready. Tap Share zip to save it');
+      toast(`Zip ready (${fmtMB(file.size)}). Tap Share zip to save it`);
     } catch (e) { toast('Could not prepare the zip: ' + e.message, { err: true, ms: 6000 }); }
     btn.disabled = false; btn.style.width = '';
     renderList();
@@ -368,10 +384,11 @@
       const blob = await new Promise((res, rej) => full.toBlob(b => b ? res(b) : rej(new Error('JPEG encoding failed')), 'image/jpeg', 0.92));
       const u8 = new Uint8Array(await blob.arrayBuffer());
       const idx = s.next, name = `IMG_${String(idx).padStart(3, '0')}.jpg`, key = s.id + '-' + idx;
-      const photo = { key, scanId: s.id, idx, name, blob, crc: Zip.crc32(u8), size: blob.size,
+      // store the bytes (ArrayBuffer), not the Blob: Safari can lose Blobs kept in IndexedDB
+      const photo = { key, scanId: s.id, idx, name, data: u8.buffer, crc: Zip.crc32(u8), size: u8.length,
         pose: pose ? { el: pose.el, az: pose.az, dist: pose.dist } : null, cell: cell || null, t: Date.now() };
       if (!s.w) { s.w = vw; s.h = vh; }
-      s.next = idx + 1; s.items.push({ key, cell: cell || null, size: blob.size }); s.bytes += blob.size;
+      s.next = idx + 1; s.items.push({ key, cell: cell || null, size: u8.length }); s.bytes += u8.length;
       await Store.addPhoto(s, photo);
       updateCount();
       setPill(`Photo ${s.items.length} saved`, 'success');

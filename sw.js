@@ -1,5 +1,5 @@
 // Network first (no-cache), cache as offline fallback. Bump CACHE every release.
-const CACHE = 'scan-0.1.0';
+const CACHE = 'scan-0.1.1';
 const FILES = ['./', 'index.html', 'js/boards.js', 'js/aruco.js', 'js/zip.js', 'js/store.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
